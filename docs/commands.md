@@ -477,12 +477,13 @@ roadmap task unblocks 9.1 9.2
 Lance un serveur web avec interface Kanban.
 
 ```bash
-roadmap serve [--port <port>] [--open]
+roadmap serve [--port <port>] [--host <ip>] [--open]
 ```
 
 | Option | Description |
 |--------|-------------|
 | `--port`, `-p` | Port d'écoute (défaut: 7878) |
+| `--host` | Adresse IP d'écoute (défaut: 127.0.0.1, accessible depuis cette machine seulement) |
 | `--open` | Ouvrir dans le navigateur |
 
 **Exemples :**
@@ -490,6 +491,22 @@ roadmap serve [--port <port>] [--open]
 roadmap serve                  # Démarre sur http://localhost:7878
 roadmap serve --port 8080      # Port personnalisé
 roadmap serve --open           # Ouvre automatiquement le navigateur
+roadmap serve --host 0.0.0.0   # Écoute sur toutes les interfaces
+```
+
+> **Attention :** les pages et l'API ci-dessous n'ont pas d'authentification. N'utilisez `--host 0.0.0.0` que sur un réseau de confiance ou derrière un proxy qui contrôle l'accès.
+
+**Avec Docker :**
+```bash
+cp .env.example .env           # Puis renseigner les deux secrets
+docker compose up --build
+```
+
+Les ports ne sont ouverts que sur la machine hôte. Le mode SaaS (`DATABASE_URL`) exige un `JWT_SECRET` d'au moins 32 caractères ; sinon, ou si la base est injoignable, le serveur l'indique et reste en mode local. Sans roadmap locale à afficher, il s'arrête.
+
+Pour créer un compte de test en développement :
+```bash
+docker compose exec -T postgres psql -U roadmap -d roadmap < dev/seed.sql
 ```
 
 **Routes disponibles :**

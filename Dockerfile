@@ -23,7 +23,5 @@ COPY --from=builder /app/target/release/roadmap-cli /usr/local/bin/roadmap
 
 EXPOSE 7878
 
-ENV DATABASE_URL=postgres://admin:secret@postgres:5432/roadmap
-ENV JWT_SECRET=change-me-in-production
-
-CMD ["roadmap", "serve", "--port", "7878"]
+# DATABASE_URL et JWT_SECRET sont à fournir au lancement (voir .env.example)
+CMD ["roadmap", "serve", "--host", "0.0.0.0", "--port", "7878"]

@@ -98,7 +98,7 @@ fn main() {
         Commands::Report { json } => cmd_report(json),
         Commands::Workflow { task_id, advance, set } => cmd_workflow(task_id, advance, set),
         Commands::Ui => cmd_ui(),
-        Commands::Serve { port, open } => cmd_serve(port, open),
+        Commands::Serve { port, host, open } => cmd_serve(host, port, open),
         Commands::Update { check } => { update::cmd_update(check); return; },
         Commands::Next { json } => cmd_next(json),
         Commands::Context { include_done, phase } => cmd_context(include_done, phase),
@@ -418,10 +418,13 @@ fn cmd_push_via_api(creds: &credentials::Credentials, project: &str, phases: &[p
     });
 }
 
-fn cmd_serve(port: u16, open_browser: bool) {
+fn cmd_serve(host: std::net::IpAddr, port: u16, open_browser: bool) {
     let phases_dir = Path::new(".phases");
 
-    if !phases_dir.exists() {
+    // Avec une base, le serveur est utile sans roadmap locale (cas de Docker)
+    let has_database = std::env::var("DATABASE_URL").is_ok_and(|url| !url.is_empty());
+
+    if !phases_dir.exists() && !has_database {
         println!(
             "{} Roadmap non initialisée. Lance d'abord: {}",
             "Erreur:".red(),
@@ -431,7 +434,7 @@ fn cmd_serve(port: u16, open_browser: bool) {
     }
 
     let rt = tokio::runtime::Runtime::new().expect("Erreur création runtime tokio");
-    rt.block_on(web::run_server(port, open_browser));
+    rt.block_on(web::run_server(host, port, open_browser));
 }
 
 fn cmd_ui() {

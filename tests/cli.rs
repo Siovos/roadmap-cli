@@ -2132,3 +2132,55 @@ fn report_json_expose_phases_closed() {
     assert_eq!(json["summary"]["phases_closed"], 1);
     assert_eq!(json["summary"]["phases_done"], 1);
 }
+
+// ============================================================================
+// serve
+// ============================================================================
+
+#[test]
+fn serve_host_invalide_refuse() {
+    let dir = in_tmp();
+    roadmap()
+        .args(["serve", "--host", "pas-une-ip"])
+        .current_dir(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--host"));
+}
+
+#[test]
+fn serve_ecoute_en_local_par_defaut() {
+    roadmap()
+        .args(["serve", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[default: 127.0.0.1]"));
+}
+
+#[test]
+fn serve_sans_roadmap_ni_base_utilisable_echoue() {
+    let dir = tempfile::tempdir().unwrap();
+    roadmap()
+        .args(["serve", "--port", "0"])
+        .env("DATABASE_URL", "postgres://x:x@127.0.0.1:1/x")
+        .env("JWT_SECRET", "trop-court")
+        .current_dir(dir.path())
+        .timeout(std::time::Duration::from_secs(20))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("JWT_SECRET est trop court"));
+}
+
+#[test]
+fn serve_signale_une_base_injoignable() {
+    let dir = tempfile::tempdir().unwrap();
+    roadmap()
+        .args(["serve", "--port", "0"])
+        .env("DATABASE_URL", "postgres://x:x@127.0.0.1:1/x")
+        .env("JWT_SECRET", "a".repeat(32))
+        .current_dir(dir.path())
+        .timeout(std::time::Duration::from_secs(20))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("base de données injoignable"));
+}

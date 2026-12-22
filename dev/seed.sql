@@ -1,4 +1,5 @@
--- Seed data for local development
+-- Compte de test, pour le développement local uniquement. Ne jamais charger en production :
+-- le mot de passe est public. Ce fichier n'est pas exécuté par docker compose.
 -- superadmin@test.com / password123
 INSERT INTO users (id, email, name, password_hash)
 VALUES (
