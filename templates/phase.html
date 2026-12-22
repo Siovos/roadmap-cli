@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+    <a href="/phases" class="back-link">&larr; Retour aux phases</a>
+    <h1>
+        <span class="status-icon {{ phase.status_class }}" title="{{ phase.status_label }}">{{ phase.status_icon }}</span>
+        Phase {{ phase.id }} &mdash; {{ phase.name }}
+    </h1>
+</div>
+
+<div class="phase-meta">
+    <div class="meta-item">
+        <span class="meta-label">Priorite</span>
+        <span class="meta-value">{{ phase.priority }}</span>
+    </div>
+    <div class="meta-item">
+        <span class="meta-label">Statut</span>
+        <span class="meta-value status-{{ phase.status_class }}">{{ phase.status_label }}</span>
+    </div>
+    {% if phase.tasks_total > 0 %}
+    <div class="meta-item">
+        <span class="meta-label">Progression</span>
+        <span class="meta-value">{{ phase.tasks_done }}/{{ phase.tasks_total }} taches</span>
+    </div>
+    {% endif %}
+</div>
+
+{% if !phase.description.is_empty() %}
+<div class="phase-description">
+    <p>{{ phase.description }}</p>
+</div>
+{% endif %}
+
+{% if !tasks.is_empty() %}
+<section class="tasks-section">
+    <h2>Taches</h2>
+    <ul class="tasks-list">
+        {% for task in tasks %}
+        <li class="task-item">
+            <span class="task-status">
+                <span class="status-icon {{ task.status_class }}" title="{{ task.status_label }}">{{ task.status_icon }}</span>
+            </span>
+            <span class="task-id">{{ task.id }}</span>
+            <span class="task-name">{{ task.name }}</span>
+            {% if task.optional %}
+            <span class="task-optional">(optionnel)</span>
+            {% endif %}
+            {% if let Some(stage) = task.workflow_stage %}
+            <span class="task-stage">[{{ stage }}]</span>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% endif %}
+
+{% if !notes.is_empty() %}
+<section class="notes-section">
+    <h2>Notes</h2>
+    <ul class="notes-list">
+        {% for note in notes %}
+        <li class="note-item">
+            <span class="note-date">{{ note.date }}</span>
+            <span class="note-content">{{ note.content }}</span>
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% endif %}
+{% endblock %}
