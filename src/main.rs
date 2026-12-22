@@ -142,6 +142,11 @@ fn cmd_login(server: String) {
             }
         };
 
+        if !resp.status().is_success() {
+            println!("{} Le serveur a refusé la demande ({})", "Erreur:".red(), resp.status());
+            return;
+        }
+
         let data: serde_json::Value = match resp.json().await {
             Ok(d) => d,
             Err(e) => {
@@ -229,7 +234,7 @@ fn cmd_login(server: String) {
                 }
                 _ => {
                     // Still pending, continue polling
-                    if status_code.as_u16() == 410 {
+                    if matches!(status_code.as_u16(), 404 | 410) {
                         println!(" {}", "✗".red());
                         println!();
                         println!("  {} Code expiré", "✗".red());

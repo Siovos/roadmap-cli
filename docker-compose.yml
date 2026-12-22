@@ -25,6 +25,7 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://roadmap:${POSTGRES_PASSWORD}@postgres:5432/roadmap
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       JWT_SECRET: ${JWT_SECRET:?à définir dans .env (voir .env.example)}
     ports:
       - "127.0.0.1:7878:7878"

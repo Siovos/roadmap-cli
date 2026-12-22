@@ -3140,6 +3140,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tower",
  "tower-http",
  "uuid",
 ]
