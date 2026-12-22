@@ -504,6 +504,8 @@ docker compose up --build
 
 Les ports ne sont ouverts que sur la machine hôte. Le mode SaaS (`DATABASE_URL`) exige un `JWT_SECRET` d'au moins 32 caractères ; sinon le serveur reste en mode local.
 
+`FRONTEND_URL` (défaut : `http://localhost:3000`) est l'adresse du frontend, sans chemin. C'est la seule origine autorisée à appeler l'API SaaS depuis un navigateur. Les pages et l'API locales ne sont accessibles à aucun autre site.
+
 Pour créer un compte de test en développement :
 ```bash
 docker compose exec -T postgres psql -U roadmap -d roadmap < dev/seed.sql
