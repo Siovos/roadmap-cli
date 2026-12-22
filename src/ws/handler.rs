@@ -2,12 +2,15 @@
 
 use axum::{
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Extension, Query},
+    http::StatusCode,
     response::IntoResponse,
 };
+use sea_orm::DatabaseConnection;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::hub::WsHub;
+use crate::api::access::{project_by_id_for_user, Need};
 use crate::auth::jwt::{validate_token, JwtConfig};
 
 #[derive(Deserialize)]
@@ -20,29 +23,32 @@ pub struct WsParams {
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     Extension(hub): Extension<WsHub>,
+    Extension(db): Extension<DatabaseConnection>,
     Query(params): Query<WsParams>,
 ) -> impl IntoResponse {
-    // Validate JWT
-    let config = JwtConfig::default();
-    let claims = match validate_token(&params.token, &config) {
-        Ok(c) => c,
-        Err(_) => return axum::http::StatusCode::UNAUTHORIZED.into_response(),
+    let (user_id, user_name, project_id) = match authorize(&db, &params).await {
+        Ok(access) => access,
+        Err(status) => return status.into_response(),
     };
-
-    let user_id = match Uuid::parse_str(&claims.sub) {
-        Ok(id) => id,
-        Err(_) => return axum::http::StatusCode::UNAUTHORIZED.into_response(),
-    };
-
-    let project_id = match Uuid::parse_str(&params.project_id) {
-        Ok(id) => id,
-        Err(_) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
-    };
-
-    let user_name = claims.email.clone();
 
     ws.on_upgrade(move |socket| handle_socket(socket, hub, project_id, user_id, user_name))
         .into_response()
+}
+
+/// Vérifie le jeton et l'accès au projet : (utilisateur, nom affiché, projet)
+pub async fn authorize(db: &DatabaseConnection, params: &WsParams) -> Result<(Uuid, String, Uuid), StatusCode> {
+    let claims = validate_token(&params.token, &JwtConfig::default()).map_err(|_| StatusCode::UNAUTHORIZED)?;
+    if claims.token_type != "access" {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let user_id = Uuid::parse_str(&claims.sub).map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let project_id = Uuid::parse_str(&params.project_id).map_err(|_| StatusCode::BAD_REQUEST)?;
+
+    project_by_id_for_user(db, user_id, project_id, Need::Read)
+        .await
+        .map_err(|(status, _)| status)?;
+
+    Ok((user_id, claims.email, project_id))
 }
 
 async fn handle_socket(

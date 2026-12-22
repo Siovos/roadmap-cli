@@ -33,28 +33,25 @@ pub async fn create_project(
     model.insert(db).await
 }
 
-pub async fn get_project_by_slug(
+pub async fn personal_project_exists(
     db: &DatabaseConnection,
-    org_id: Option<Uuid>,
+    owner_id: Uuid,
     slug: &str,
-) -> Result<Option<project::Model>, DbErr> {
-    let mut query = project::Entity::find()
-        .filter(project::Column::Slug.eq(slug));
-
-    if let Some(oid) = org_id {
-        query = query.filter(project::Column::OrgId.eq(oid));
-    } else {
-        query = query.filter(project::Column::OrgId.is_null());
-    }
-
-    query.one(db).await
+) -> Result<bool, DbErr> {
+    let count = project::Entity::find()
+        .filter(project::Column::OwnerId.eq(owner_id))
+        .filter(project::Column::OrgId.is_null())
+        .filter(project::Column::Slug.eq(slug))
+        .count(db)
+        .await?;
+    Ok(count > 0)
 }
 
 pub async fn list_projects_for_user(
     db: &DatabaseConnection,
     user_id: Uuid,
 ) -> Result<Vec<project::Model>, DbErr> {
-    // Projects owned by user OR in orgs where user is member
+    // Projets personnels, et projets des organisations dont il est encore membre
     let org_ids: Vec<Uuid> = org_member::Entity::find()
         .filter(org_member::Column::UserId.eq(user_id))
         .all(db)
@@ -64,7 +61,11 @@ pub async fn list_projects_for_user(
         .collect();
 
     let mut condition = Condition::any()
-        .add(project::Column::OwnerId.eq(user_id));
+        .add(
+            Condition::all()
+                .add(project::Column::OwnerId.eq(user_id))
+                .add(project::Column::OrgId.is_null()),
+        );
 
     if !org_ids.is_empty() {
         condition = condition.add(project::Column::OrgId.is_in(org_ids));

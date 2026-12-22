@@ -96,6 +96,28 @@ fn saas_cors(frontend_url: &str) -> CorsLayer {
     }
 }
 
+/// Routes du mode SaaS : comptes, API v1 et WebSocket
+fn saas_routes(pool: sea_orm::DatabaseConnection) -> Router {
+    let ws_hub = crate::ws::hub::WsHub::new();
+    let device_store = auth::device::DeviceStore::new();
+
+    Router::new()
+        .route("/api/auth/register", post(auth::routes::register))
+        .route("/api/auth/login", post(auth::routes::login))
+        .route("/api/auth/refresh", post(auth::routes::refresh))
+        // Device flow (CLI login)
+        .route("/api/auth/device", post(auth::device::request_device_code))
+        .route("/api/auth/device/approve", post(auth::device::approve_device))
+        .route("/api/auth/device/deny", post(auth::device::deny_device))
+        .route("/api/auth/device/{device_code}", get(auth::device::poll_device))
+        .nest("/api/v1", crate::api::router::api_v1_router())
+        .route("/ws", get(crate::ws::handler::ws_handler))
+        .layer(Extension(pool))
+        .layer(Extension(ws_hub))
+        .layer(Extension(device_store))
+        .layer(saas_cors(&auth::device::frontend_url()))
+}
+
 /// Run the web server
 pub async fn run_server(host: IpAddr, port: u16, open_browser: bool) {
     // Try to connect to DB for SaaS mode
@@ -116,26 +138,7 @@ pub async fn run_server(host: IpAddr, port: u16, open_browser: bool) {
 
     // Add auth + API v1 + WebSocket routes if DB is available
     if let Some(pool) = pool {
-        let ws_hub = crate::ws::hub::WsHub::new();
-        let device_store = auth::device::DeviceStore::new();
-
-        let saas = Router::new()
-            .route("/api/auth/register", post(auth::routes::register))
-            .route("/api/auth/login", post(auth::routes::login))
-            .route("/api/auth/refresh", post(auth::routes::refresh))
-            // Device flow (CLI login)
-            .route("/api/auth/device", post(auth::device::request_device_code))
-            .route("/api/auth/device/approve", post(auth::device::approve_device))
-            .route("/api/auth/device/deny", post(auth::device::deny_device))
-            .route("/api/auth/device/{device_code}", get(auth::device::poll_device))
-            .nest("/api/v1", crate::api::router::api_v1_router())
-            .route("/ws", get(crate::ws::handler::ws_handler))
-            .layer(Extension(pool))
-            .layer(Extension(ws_hub))
-            .layer(Extension(device_store))
-            .layer(saas_cors(&auth::device::frontend_url()));
-
-        app = app.merge(saas);
+        app = app.merge(saas_routes(pool));
     }
 
     let addr = SocketAddr::from((host, port));
@@ -244,5 +247,129 @@ mod tests {
         };
         assert_eq!(status("exemple.test:7878").await, StatusCode::MISDIRECTED_REQUEST);
         assert_ne!(status("localhost:7878").await, StatusCode::MISDIRECTED_REQUEST);
+    }
+
+    /// Parcours complet des droits sur une vraie base, vide ou déjà migrée :
+    /// TEST_DATABASE_URL=... JWT_SECRET=... cargo test -- --include-ignored
+    #[tokio::test]
+    #[ignore = "demande TEST_DATABASE_URL et JWT_SECRET"]
+    async fn droits_entre_utilisateurs() {
+        use crate::db::{entities::{org_member, project}, repos};
+        use crate::ws::handler::{authorize, WsParams};
+        use sea_orm::{ConnectionTrait, EntityTrait};
+        use serde_json::{json, Value};
+
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        let db = crate::db::create_pool(&url).await.unwrap();
+        if db.execute_unprepared("SELECT 1 FROM users LIMIT 1").await.is_err() {
+            for sql in [
+                include_str!("../../migrations/001_initial_schema.sql"),
+                include_str!("../../migrations/003_workspaces_teams.sql"),
+                include_str!("../../migrations/004_cancelled_closed_statuses.sql"),
+            ] {
+                db.execute_unprepared(sql).await.unwrap();
+            }
+        }
+        let app = saas_routes(db.clone());
+        let call = |method: &'static str, path: String, token: String, body: Value| {
+            let app = app.clone();
+            async move {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status().as_u16();
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+
+        // Identifiants uniques : le test peut être relancé sur la même base
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        let mut users = Vec::new();
+        for name in ["alice", "bob", "membre", "lecteur", "admin"] {
+            let (status, body) = call("POST", "/api/auth/register".into(), String::new(), json!({
+                "email": format!("{name}-{run}@example.test"), "name": name, "password": "test-local-1",
+            })).await;
+            assert_eq!(status, 201, "{body}");
+            let id = uuid::Uuid::parse_str(body["user"]["id"].as_str().unwrap()).unwrap();
+            users.push((body["access_token"].as_str().unwrap().to_string(), id, body["refresh_token"].as_str().unwrap().to_string()));
+        }
+        let token = |i: usize| users[i].0.clone();
+        let (alice, bob, membre, lecteur, admin) = (0, 1, 2, 3, 4);
+
+        // --- Projet personnel : invisible et intouchable pour un autre compte
+        let slug = format!("prive-{run}");
+        let base = format!("/api/v1/projects/{slug}");
+        let new_project = json!({"name": "Privé", "slug": slug});
+        let (status, created) = call("POST", "/api/v1/projects".into(), token(alice), new_project.clone()).await;
+        assert_eq!(status, 201);
+        assert_eq!(call("POST", "/api/v1/projects".into(), token(alice), new_project.clone()).await.0, 409);
+        assert_eq!(call("POST", format!("{base}/phases"), token(alice), json!({"phase_id": "1", "name": "P"})).await.0, 201);
+        assert_eq!(call("POST", format!("{base}/phases/1/tasks"), token(alice), json!({"task_id": "1.1", "name": "T"})).await.0, 201);
+
+        for (method, path) in [
+            ("GET", ""), ("PUT", ""), ("DELETE", ""), ("GET", "/activity"),
+            ("GET", "/phases"), ("POST", "/phases"), ("GET", "/phases/1"), ("PUT", "/phases/1"), ("DELETE", "/phases/1"),
+            ("GET", "/phases/1/tasks"), ("POST", "/phases/1/tasks"), ("PUT", "/phases/1/tasks/1.1"), ("DELETE", "/phases/1/tasks/1.1"),
+        ] {
+            let body = json!({"name": "Pirate", "phase_id": "9", "task_id": "9.9"});
+            assert_eq!(call(method, format!("{base}{path}"), token(bob), body).await.0, 404, "{method} {path}");
+        }
+        assert_eq!(call("GET", format!("{base}/phases/1/tasks"), token(alice), Value::Null).await.1[0]["name"], "T");
+
+        // Le même slug chez un autre utilisateur désigne un autre projet
+        assert_eq!(call("POST", "/api/v1/projects".into(), token(bob), new_project).await.0, 201);
+        assert_eq!(call("DELETE", base.clone(), token(bob), Value::Null).await.0, 200);
+        assert_eq!(call("GET", base.clone(), token(alice), Value::Null).await.0, 200);
+
+        // --- WebSocket : mêmes règles, et jeton d'accès obligatoire
+        let params = |token: &str| WsParams { token: token.into(), project_id: created["id"].as_str().unwrap().into() };
+        assert!(authorize(&db, &params(&users[alice].0)).await.is_ok());
+        assert_eq!(authorize(&db, &params(&users[bob].0)).await.unwrap_err(), StatusCode::NOT_FOUND);
+        assert_eq!(authorize(&db, &params(&users[alice].2)).await.unwrap_err(), StatusCode::UNAUTHORIZED);
+
+        // --- Organisation : droits selon le rôle
+        let org_slug = format!("org-{run}");
+        let (status, org) = call("POST", "/api/v1/orgs".into(), token(alice), json!({"name": "Org", "slug": org_slug})).await;
+        assert_eq!(status, 201);
+        let org_id = uuid::Uuid::parse_str(org["id"].as_str().unwrap()).unwrap();
+        let members = format!("/api/v1/orgs/{org_slug}/members");
+        let invite = |name: &str, role: &str| json!({"email": format!("{name}-{run}@example.test"), "role": role});
+        for (name, role) in [("membre", "member"), ("lecteur", "viewer"), ("admin", "admin")] {
+            assert_eq!(call("POST", members.clone(), token(alice), invite(name, role)).await.0, 200);
+        }
+        let shared = format!("commun-{run}");
+        repos::create_project(&db, users[membre].1, Some(org_id), "Commun", &shared, "").await.unwrap();
+        let base = format!("/api/v1/projects/{shared}");
+        let rename = json!({"name": "Renommé"});
+        for (who, read, write, delete) in [(bob, 404, 404, 404), (lecteur, 200, 403, 403), (membre, 200, 200, 403)] {
+            assert_eq!(call("GET", base.clone(), token(who), Value::Null).await.0, read);
+            assert_eq!(call("PUT", base.clone(), token(who), rename.clone()).await.0, write);
+            assert_eq!(call("DELETE", base.clone(), token(who), Value::Null).await.0, delete);
+        }
+
+        // Un admin ne peut pas prendre la main sur les propriétaires
+        let member = |i: usize| format!("{members}/{}", users[i].1);
+        assert_eq!(call("PUT", member(admin), token(admin), json!({"role": "owner"})).await.0, 403);
+        assert_eq!(call("DELETE", member(alice), token(admin), Value::Null).await.0, 403);
+        assert_eq!(call("POST", members.clone(), token(admin), invite("bob", "owner")).await.0, 403);
+        assert_eq!(call("PUT", member(membre), token(admin), json!({"role": "chef"})).await.0, 400);
+        assert_eq!(call("PUT", member(alice), token(alice), json!({"role": "member"})).await.0, 409);
+        assert_eq!(call("DELETE", member(alice), token(alice), Value::Null).await.0, 409);
+
+        // Retiré de l'organisation, son créateur perd l'accès au projet
+        assert_eq!(call("DELETE", member(membre), token(admin), Value::Null).await.0, 200);
+        assert!(org_member::Entity::find_by_id((org_id, users[membre].1)).one(&db).await.unwrap().is_none());
+        assert_eq!(call("GET", base.clone(), token(membre), Value::Null).await.0, 404);
+        assert_eq!(call("GET", "/api/v1/projects".into(), token(membre), Value::Null).await.1, json!([]));
+
+        assert_eq!(call("DELETE", base, token(admin), Value::Null).await.0, 200);
+        let left = project::Entity::find().all(&db).await.unwrap();
+        assert!(left.iter().any(|p| p.slug == slug) && !left.iter().any(|p| p.slug == shared));
     }
 }
