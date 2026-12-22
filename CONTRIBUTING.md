@@ -16,7 +16,7 @@ Pour un changement important, ouvrez une issue avant de coder, afin d'en discute
 
 ## Compiler et tester
 
-Il faut Rust 1.85 ou plus récent (édition 2024).
+Il faut Rust 1.88 ou plus récent.
 
 ```bash
 git clone https://github.com/Siovos/roadmap-cli.git
