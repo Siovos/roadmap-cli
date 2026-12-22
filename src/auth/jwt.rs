@@ -20,10 +20,30 @@ pub struct JwtConfig {
     pub refresh_expiry_days: i64,
 }
 
+/// Longueur minimale du secret, en octets (HS256 : 256 bits)
+const MIN_SECRET_LEN: usize = 32;
+
+fn check_secret(secret: Option<String>) -> Result<String, String> {
+    match secret {
+        None => Err("JWT_SECRET n'est pas défini".to_string()),
+        Some(s) if s.trim().len() < MIN_SECRET_LEN => Err(format!(
+            "JWT_SECRET est trop court (min {} caractères)",
+            MIN_SECRET_LEN
+        )),
+        Some(s) => Ok(s),
+    }
+}
+
+/// Lit JWT_SECRET. Il n'y a volontairement aucune valeur par défaut : le code
+/// est public, un secret connu permettrait de forger des jetons.
+pub fn secret_from_env() -> Result<String, String> {
+    check_secret(std::env::var("JWT_SECRET").ok())
+}
+
 impl Default for JwtConfig {
     fn default() -> Self {
         JwtConfig {
-            secret: std::env::var("JWT_SECRET").unwrap_or_else(|_| "roadmap-dev-secret-change-me".to_string()),
+            secret: secret_from_env().expect("JWT_SECRET est vérifié au démarrage du serveur"),
             access_expiry_hours: 1,
             refresh_expiry_days: 30,
         }
@@ -78,4 +98,29 @@ pub fn validate_token(token: &str, config: &JwtConfig) -> Result<Claims, String>
     )
     .map(|data| data.claims)
     .map_err(|e| format!("Token invalide: {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_absent_refuse() {
+        assert!(check_secret(None).is_err());
+    }
+
+    #[test]
+    fn secret_vide_ou_trop_court_refuse() {
+        assert!(check_secret(Some(String::new())).is_err());
+        assert!(check_secret(Some(" ".repeat(40))).is_err());
+        // Anciennes valeurs par défaut, publiées dans le dépôt
+        assert!(check_secret(Some("roadmap-dev-secret-change-me".into())).is_err());
+        assert!(check_secret(Some("change-me-in-production".into())).is_err());
+    }
+
+    #[test]
+    fn secret_assez_long_accepte() {
+        let secret = "a".repeat(MIN_SECRET_LEN);
+        assert_eq!(check_secret(Some(secret.clone())), Ok(secret));
+    }
 }

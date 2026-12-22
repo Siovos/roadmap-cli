@@ -1,5 +1,5 @@
 use axum::{routing::{get, post}, Router, Extension};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpListener;
 use tower_http::cors::{Any, CorsLayer};
 
@@ -8,7 +8,7 @@ use super::routes::{api_get_phase, api_list_phases, api_report, api_update_phase
 use crate::auth;
 
 /// Run the web server (local mode, no auth)
-pub async fn run_server(port: u16, open_browser: bool) {
+pub async fn run_server(host: IpAddr, port: u16, open_browser: bool) {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
@@ -17,7 +17,15 @@ pub async fn run_server(port: u16, open_browser: bool) {
     // Try to connect to DB for SaaS mode
     dotenvy::dotenv().ok();
     let pool = if let Ok(url) = std::env::var("DATABASE_URL") {
-        crate::db::create_pool(&url).await.ok()
+        // Sans secret solide, n'importe qui pourrait forger un jeton :
+        // on garde le mode local et on n'ouvre pas les routes authentifiées.
+        match auth::jwt::secret_from_env() {
+            Ok(_) => crate::db::create_pool(&url).await.ok(),
+            Err(e) => {
+                eprintln!("Mode SaaS désactivé : {}", e);
+                None
+            }
+        }
     } else {
         None
     };
@@ -58,8 +66,13 @@ pub async fn run_server(port: u16, open_browser: bool) {
 
     let app = app.layer(cors);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let url = format!("http://localhost:{}", port);
+    let addr = SocketAddr::from((host, port));
+    // 0.0.0.0 et :: ne sont pas des adresses à ouvrir dans un navigateur
+    let url = if host.is_loopback() || host.is_unspecified() {
+        format!("http://localhost:{}", port)
+    } else {
+        format!("http://{}", addr)
+    };
 
     println!("Serveur web démarré sur {}", url);
     println!();
@@ -67,6 +80,10 @@ pub async fn run_server(port: u16, open_browser: bool) {
     println!("  Phases:  {}/phases", url);
     println!("  API:     {}/api/phases", url);
     println!();
+    if !host.is_loopback() {
+        eprintln!("Attention : écoute sur {}. Les pages et l'API locales n'ont pas d'authentification.", addr);
+        eprintln!();
+    }
     println!("Appuyez sur Ctrl+C pour arrêter");
 
     if open_browser {

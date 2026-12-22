@@ -2132,3 +2132,27 @@ fn report_json_expose_phases_closed() {
     assert_eq!(json["summary"]["phases_closed"], 1);
     assert_eq!(json["summary"]["phases_done"], 1);
 }
+
+// ============================================================================
+// serve
+// ============================================================================
+
+#[test]
+fn serve_host_invalide_refuse() {
+    let dir = in_tmp();
+    roadmap()
+        .args(["serve", "--host", "pas-une-ip"])
+        .current_dir(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--host"));
+}
+
+#[test]
+fn serve_ecoute_en_local_par_defaut() {
+    roadmap()
+        .args(["serve", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[default: 127.0.0.1]"));
+}

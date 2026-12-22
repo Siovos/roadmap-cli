@@ -195,6 +195,9 @@ pub enum Commands {
         /// Port du serveur (défaut: 7878)
         #[arg(long, short, default_value = "7878")]
         port: u16,
+        /// Adresse IP d'écoute (0.0.0.0 pour toutes les interfaces, sans authentification)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: std::net::IpAddr,
         /// Ouvrir le navigateur automatiquement
         #[arg(long)]
         open: bool,
