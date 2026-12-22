@@ -16,7 +16,13 @@ Pour un changement important, ouvrez une issue avant de coder, afin d'en discute
 
 ## Compiler et tester
 
-Il faut Rust 1.88 ou plus récent.
+Il faut Rust 1.88 ou plus récent. Sous Linux, la compilation demande aussi `pkg-config` et les en-têtes OpenSSL. Sous Debian ou Ubuntu :
+
+```bash
+sudo apt-get install pkg-config libssl-dev
+```
+
+Ensuite :
 
 ```bash
 git clone https://github.com/Siovos/roadmap-cli.git
