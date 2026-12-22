@@ -1,5 +1,5 @@
 # Multi-stage build for roadmap-cli
-FROM rust:1.83-slim AS builder
+FROM rust:1.88-slim-bookworm AS builder
 
 WORKDIR /app
 
