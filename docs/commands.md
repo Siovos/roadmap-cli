@@ -502,7 +502,7 @@ cp .env.example .env           # Puis renseigner les deux secrets
 docker compose up --build
 ```
 
-Les ports ne sont ouverts que sur la machine hôte. Le mode SaaS (`DATABASE_URL`) exige un `JWT_SECRET` d'au moins 32 caractères ; sinon le serveur reste en mode local.
+Les ports ne sont ouverts que sur la machine hôte. Le mode SaaS (`DATABASE_URL`) exige un `JWT_SECRET` d'au moins 32 caractères ; sinon, ou si la base est injoignable, le serveur l'indique et reste en mode local. Sans roadmap locale à afficher, il s'arrête.
 
 Pour créer un compte de test en développement :
 ```bash

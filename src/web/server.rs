@@ -7,6 +7,24 @@ use super::assets::serve_static;
 use super::routes::{api_get_phase, api_list_phases, api_report, api_update_phase_status, index, phase_detail, phases_list};
 use crate::auth;
 
+/// Connexion à la base du mode SaaS. En cas d'échec, explique pourquoi et
+/// renvoie `None` : le serveur garde alors le seul mode local.
+async fn connect_saas(url: &str) -> Option<sea_orm::DatabaseConnection> {
+    // Sans secret solide, n'importe qui pourrait forger un jeton :
+    // on n'ouvre pas les routes authentifiées.
+    if let Err(e) = auth::jwt::secret_from_env() {
+        eprintln!("Mode SaaS désactivé : {}", e);
+        return None;
+    }
+    match crate::db::create_pool(url).await {
+        Ok(pool) => Some(pool),
+        Err(e) => {
+            eprintln!("Mode SaaS désactivé : base de données injoignable ({})", e);
+            None
+        }
+    }
+}
+
 /// Run the web server (local mode, no auth)
 pub async fn run_server(host: IpAddr, port: u16, open_browser: bool) {
     let cors = CorsLayer::new()
@@ -16,19 +34,17 @@ pub async fn run_server(host: IpAddr, port: u16, open_browser: bool) {
 
     // Try to connect to DB for SaaS mode
     dotenvy::dotenv().ok();
-    let pool = if let Ok(url) = std::env::var("DATABASE_URL") {
-        // Sans secret solide, n'importe qui pourrait forger un jeton :
-        // on garde le mode local et on n'ouvre pas les routes authentifiées.
-        match auth::jwt::secret_from_env() {
-            Ok(_) => crate::db::create_pool(&url).await.ok(),
-            Err(e) => {
-                eprintln!("Mode SaaS désactivé : {}", e);
-                None
-            }
-        }
-    } else {
-        None
+    let pool = match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.is_empty() => connect_saas(&url).await,
+        _ => None,
     };
+
+    // Ni base ni roadmap locale : rien à servir. Mieux vaut échouer clairement
+    // (et laisser Docker relancer) que tourner sans l'API demandée.
+    if pool.is_none() && !std::path::Path::new(".phases").exists() {
+        eprintln!("Aucune roadmap dans ce dossier (roadmap init) et pas de base disponible : arrêt.");
+        std::process::exit(1);
+    }
 
     let mut app = Router::new()
         // HTML routes
