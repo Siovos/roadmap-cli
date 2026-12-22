@@ -13,6 +13,21 @@ jobs:
   check:
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: roadmap
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: roadmap
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U roadmap -d roadmap"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - uses: actions/checkout@v4
 
@@ -35,4 +50,7 @@ jobs:
         run: cargo build --release
 
       - name: Run tests
-        run: cargo test
+        env:
+          TEST_DATABASE_URL: postgres://roadmap:ci-only@localhost:5432/roadmap
+          JWT_SECRET: secret-de-test-utilise-seulement-en-ci
+        run: cargo test -- --include-ignored
