@@ -1,5 +1,8 @@
 use axum::{
-    http::{header, HeaderValue, Method},
+    extract::Request,
+    http::{header, uri::Authority, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Extension, Router,
 };
@@ -29,6 +32,53 @@ fn local_routes() -> Router {
         .route("/api/report", get(api_report))
         // Static assets
         .route("/static/{*path}", get(serve_static))
+        .layer(middleware::from_fn(require_local_host))
+}
+
+/// Refuse les requêtes adressées à un nom de domaine.
+///
+/// Sans CORS, un site peut encore faire pointer son propre domaine vers cette
+/// machine (« DNS rebinding ») : le navigateur croit alors rester sur la même
+/// origine. L'en-tête Host garde ce nom de domaine, ce qui permet de le bloquer.
+async fn require_local_host(request: Request, next: Next) -> Response {
+    let host = request.headers().get(header::HOST).map(|h| h.to_str().unwrap_or(""));
+    match host {
+        Some(host) if !is_local_host(host) => (
+            StatusCode::MISDIRECTED_REQUEST,
+            "Accès refusé : utilisez localhost ou l'adresse IP de cette machine.",
+        )
+            .into_response(),
+        // Un navigateur envoie toujours Host
+        _ => next.run(request).await,
+    }
+}
+
+/// Vrai pour localhost et les adresses IP, qu'un site tiers ne peut pas usurper
+fn is_local_host(host: &str) -> bool {
+    let Ok(authority) = host.parse::<Authority>() else {
+        return false;
+    };
+    let name = authority.host().trim_end_matches('.').to_ascii_lowercase();
+    let ip = name.trim_start_matches('[').trim_end_matches(']');
+    name == "localhost" || name.ends_with(".localhost") || ip.parse::<IpAddr>().is_ok()
+}
+
+/// Connexion à la base du mode SaaS. En cas d'échec, explique pourquoi et
+/// renvoie `None` : le serveur garde alors le seul mode local.
+async fn connect_saas(url: &str) -> Option<sea_orm::DatabaseConnection> {
+    // Sans secret solide, n'importe qui pourrait forger un jeton :
+    // on n'ouvre pas les routes authentifiées.
+    if let Err(e) = auth::jwt::secret_from_env() {
+        eprintln!("Mode SaaS désactivé : {}", e);
+        return None;
+    }
+    match crate::db::create_pool(url).await {
+        Ok(pool) => Some(pool),
+        Err(e) => {
+            eprintln!("Mode SaaS désactivé : base de données injoignable ({})", e);
+            None
+        }
+    }
 }
 
 /// CORS des routes SaaS : seul le frontend configuré peut les appeler
@@ -50,19 +100,17 @@ fn saas_cors(frontend_url: &str) -> CorsLayer {
 pub async fn run_server(host: IpAddr, port: u16, open_browser: bool) {
     // Try to connect to DB for SaaS mode
     dotenvy::dotenv().ok();
-    let pool = if let Ok(url) = std::env::var("DATABASE_URL") {
-        // Sans secret solide, n'importe qui pourrait forger un jeton :
-        // on garde le mode local et on n'ouvre pas les routes authentifiées.
-        match auth::jwt::secret_from_env() {
-            Ok(_) => crate::db::create_pool(&url).await.ok(),
-            Err(e) => {
-                eprintln!("Mode SaaS désactivé : {}", e);
-                None
-            }
-        }
-    } else {
-        None
+    let pool = match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.is_empty() => connect_saas(&url).await,
+        _ => None,
     };
+
+    // Ni base ni roadmap locale : rien à servir. Mieux vaut échouer clairement
+    // (et laisser Docker relancer) que tourner sans l'API demandée.
+    if pool.is_none() && !std::path::Path::new(".phases").exists() {
+        eprintln!("Aucune roadmap dans ce dossier (roadmap init) et pas de base disponible : arrêt.");
+        std::process::exit(1);
+    }
 
     let mut app = local_routes();
 
@@ -123,7 +171,7 @@ pub async fn run_server(host: IpAddr, port: u16, open_browser: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, http::Request, response::Response};
+    use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
     async fn preflight(app: Router, path: &str, origin: &str) -> Response {
@@ -172,5 +220,29 @@ mod tests {
     async fn joker_refuse_comme_frontend() {
         let app = Router::new().route("/x", post(|| async {})).layer(saas_cors("*"));
         assert_eq!(allowed_origin(&preflight(app, "/x", "https://autre.test").await), None);
+    }
+
+    #[test]
+    fn hotes_locaux_reconnus() {
+        for host in ["localhost", "localhost:7878", "LOCALHOST:7878", "app.localhost", "127.0.0.1:7878", "[::1]:7878", "192.168.1.20:7878"] {
+            assert!(is_local_host(host), "{host}");
+        }
+        for host in ["", "exemple.test", "exemple.test:7878", "localhost.exemple.test", "127.0.0.1.exemple.test", "xlocalhost"] {
+            assert!(!is_local_host(host), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn api_locale_refuse_un_domaine_tiers() {
+        let status = |host: &'static str| async move {
+            let request = Request::post("/api/phases/1/status")
+                .header(header::HOST, host)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            local_routes().oneshot(request).await.unwrap().status()
+        };
+        assert_eq!(status("exemple.test:7878").await, StatusCode::MISDIRECTED_REQUEST);
+        assert_ne!(status("localhost:7878").await, StatusCode::MISDIRECTED_REQUEST);
     }
 }
